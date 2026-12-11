@@ -26,20 +26,9 @@
 2. 將 `t1ckbase_rainbow_crosshair` 資料夾放到：`Steam/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg`
 3. 將以下指令加入 `autoexec.cfg`
 
-```
+```cfg
 exec t1ckbase_rainbow_crosshair/init
-
-rainbow_crosshair_load_hsl
-// rainbow_crosshair_load_oklch
-
-rainbow_crosshair_speed_10
-
-// rainbow_crosshair_hud_sync_on
-rainbow_crosshair_hud_sync_off
-
 rainbow_crosshair_on
-// rainbow_crosshair_off
-// rainbow_crosshair_toggle
 ```
 
 ## 可用指令
@@ -53,14 +42,13 @@ rainbow_crosshair_on
 | `rainbow_crosshair_hud_sync_off`                            | 停止同步 HUD 顏色。             |
 | `rainbow_crosshair_load_hsl`                                | 載入 `hsl` 配色。               |
 | `rainbow_crosshair_load_oklch`                              | 載入 `oklch` 配色。             |
-| `rainbow_crosshair_speed_1` 到 `rainbow_crosshair_speed_30` | 設定變色速度。                  |
+| `rainbow_crosshair_speed_1` 到 `rainbow_crosshair_speed_10` | 設定變色速度。                  |
 
 ## 配色預覽
 
-<div>
-  <img src="./assets/oklch.svg" width="90px" height="90px" alt="oklch">
-  <img src="./assets/hsl.svg" width="90px" height="90px" alt="hsl">
-</div>
+|                             `hsl`                             |                              `oklch`                              |
+| :-----------------------------------------------------------: | :---------------------------------------------------------------: |
+| <img src="./assets/hsl.svg" width="90" height="90" alt="hsl"> | <img src="./assets/oklch.svg" width="90" height="90" alt="oklch"> |
 
 <br/>
 

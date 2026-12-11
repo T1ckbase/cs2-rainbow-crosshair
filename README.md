@@ -26,20 +26,9 @@
 2. Place the `t1ckbase_rainbow_crosshair` folder in: `Steam/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg`.
 3. Add the following commands to your `autoexec.cfg`.
 
-```
+```cfg
 exec t1ckbase_rainbow_crosshair/init
-
-rainbow_crosshair_load_hsl
-// rainbow_crosshair_load_oklch
-
-rainbow_crosshair_speed_10
-
-// rainbow_crosshair_hud_sync_on
-rainbow_crosshair_hud_sync_off
-
 rainbow_crosshair_on
-// rainbow_crosshair_off
-// rainbow_crosshair_toggle
 ```
 
 ## Aliases
@@ -53,14 +42,13 @@ rainbow_crosshair_on
 | `rainbow_crosshair_hud_sync_off`                            | Stop syncing the HUD color.                  |
 | `rainbow_crosshair_load_hsl`                                | Load the `hsl` palette.                      |
 | `rainbow_crosshair_load_oklch`                              | Load the `oklch` palette.                    |
-| `rainbow_crosshair_speed_1` to `rainbow_crosshair_speed_30` | Set the color change speed.                  |
+| `rainbow_crosshair_speed_1` to `rainbow_crosshair_speed_10` | Set the color change speed.                  |
 
 ## Color palette preview
 
-<div>
-  <img src="./assets/oklch.svg" width="90px" height="90px" alt="oklch">
-  <img src="./assets/hsl.svg" width="90px" height="90px" alt="hsl">
-</div>
+|                             `hsl`                             |                              `oklch`                              |
+| :-----------------------------------------------------------: | :---------------------------------------------------------------: |
+| <img src="./assets/hsl.svg" width="90" height="90" alt="hsl"> | <img src="./assets/oklch.svg" width="90" height="90" alt="oklch"> |
 
 <br/>
 
