@@ -1,87 +1,59 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 
-type Config = {
-  colorPalettes: ColorPalette[];
-  internalAliases: {
-    color: string;
-    hudColor: string;
-    hudSync: string;
-    nextColor: string;
-    noop: string;
-    nextSpeed: string; // Internal alias for speed chain
-    padding: string; // Internal alias for padding chain
-  };
-  aliasPrefix: string;
-  outDir: string;
-  aliasesPerFile: number;
-  maxSpeed: number; // Maximum speed setting (e.g. 30)
+type PaletteFn = (hue: number) => Bun.ColorInput;
+
+// Custom palettes: add or edit entries here.
+// The first entry is used as the default palette.
+const PALETTES: Record<string, PaletteFn> = {
+  hsl: (h) => `hsl(${h} 100% 50%)`,
+  oklch: (h) => `oklch(75% 0.1275 ${h})`,
+  // random: () => `rgb(${Math.random() * 255} ${Math.random() * 255} ${Math.random() * 255})`,
 };
 
-type ColorPalette = {
-  name: string;
-  steps: number;
-  /**
-   * Returns a CSS color string for a given hue (0-360).
-   * @param hue The hue value (0-360).
-   */
-  fn: (hue: number) => Bun.ColorInput;
-};
+const OUT_BASE = 't1ckbase_rainbow_crosshair';
+const OUT_DIR = path.join(import.meta.dir, OUT_BASE);
+const PREFIX = 'rainbow_crosshair';
 
-// Configuration
+/** All palettes share the same size, so a palette switch keeps the current color index. */
+const HUE_STEPS = 360;
+/** Conservative chunk size to stay safely under CS2's per-file cfg limit. */
+const MAX_ALIASES_PER_FILE = 120;
 
-const config: Config = {
-  colorPalettes: [
-    {
-      name: 'oklch',
-      steps: 360,
-      fn: (h) => `oklch(75% 0.1275 ${h})`,
-    },
-    {
-      name: 'hsl',
-      steps: 360,
-      fn: (h) => `hsl(${h} 100% 50%)`,
-    },
-    // Custom palette:
-    // {
-    //   name: 'random',
-    //   steps: 120,
-    //   fn: () => `rgb(${Math.random() * 255} ${Math.random() * 255} ${Math.random() * 255})`,
-    // },
-  ],
-  internalAliases: {
-    color: '__c',
-    hudColor: '__hc',
-    hudSync: '__hud',
-    nextColor: '__nc',
-    noop: '__noop',
-    nextSpeed: '__ns',
-    padding: '__padding',
-  },
-  aliasPrefix: 'rainbow_crosshair',
-  outDir: path.join(import.meta.dir, 't1ckbase_rainbow_crosshair'),
-  aliasesPerFile: 120,
-  maxSpeed: 30,
-};
+const SPEED_DELAYS = [60, 38, 24, 15, 10, 6, 4, 3, 2, 1];
+const DEFAULT_SPEED = 5;
 
-// Build Logic
+// CFG Helpers
 
-function ensureCleanDir(dir: string) {
-  if (existsSync(dir)) {
-    rmSync(dir, { recursive: true, force: true });
+/** Builds an `alias` command. CFG has no escape for `"`, so a body can contain only one level of quotes. */
+function alias(name: string, ...commands: string[]): string {
+  const body = commands.join('; ');
+  if (body.includes('"')) {
+    throw new Error(`Nested quotes are not supported in alias '${name}': ${body}`);
   }
-  mkdirSync(dir, { recursive: true });
+  return body === '' || /[\s;]/.test(body) ? `alias ${name} "${body}"` : `alias ${name} ${body}`;
 }
 
-function chunk<T>(array: T[], size: number): T[][] {
-  const result = [];
-  for (let i = 0; i < array.length; i += size) {
-    result.push(array.slice(i, i + size));
-  }
-  return result;
+/** Unquoted console message. Do not use `'` or `:`, because the tokenizer splits on them. */
+function echo(message: string): string {
+  return `echoln [RainbowCrosshair] ${message}`;
 }
 
-const HUD_HUE_ID_MAP = new Map([
+/** Splits aliases into numbered files under the per-file limit and returns their `exec` commands. */
+function chunkAliasFiles(dir: string, aliases: string[]): { files: Record<string, string[]>; execs: string[] } {
+  const files: Record<string, string[]> = {};
+  const execs: string[] = [];
+  for (let i = 0; i * MAX_ALIASES_PER_FILE < aliases.length; i++) {
+    const file = `${dir}/${i}`;
+    files[file] = aliases.slice(i * MAX_ALIASES_PER_FILE, (i + 1) * MAX_ALIASES_PER_FILE);
+    execs.push(`exec ${OUT_BASE}/${file}`);
+  }
+  return { files, execs };
+}
+
+// Colors
+
+const HUD_COLORS: [hue: number, id: number][] = [
   [198, 3],
   [216, 4],
   [289, 5],
@@ -92,170 +64,134 @@ const HUD_HUE_ID_MAP = new Map([
   [179, 10],
   [317, 11],
   [45, 12],
-]);
+];
 
-function getHudColorId(hue: number): number {
-  let nearestId = 6;
-  let nearestDistance = Number.POSITIVE_INFINITY;
+function hudColorId(rgb: [number, number, number]): number {
+  const match = Bun.color(rgb, 'hsl')?.match(/hsl\(([^,]+),\s*([^%]+)%/);
+  if (!match || Number(match[2]) === 0) return 1;
 
-  for (const [mappedHue, id] of HUD_HUE_ID_MAP) {
-    const distance = Math.abs(hue - mappedHue);
-    const circularDistance = Math.min(distance, 360 - distance);
+  const hue = Number(match[1]);
+  const distance = (other: number) => {
+    const d = Math.abs(hue - other) % 360;
+    return Math.min(d, 360 - d);
+  };
+  return HUD_COLORS.reduce((a, b) => (distance(b[0]) < distance(a[0]) ? b : a))[1];
+}
 
-    if (circularDistance < nearestDistance) {
-      nearestDistance = circularDistance;
-      nearestId = id;
+function paletteAliases(name: string, colorFn: PaletteFn): string[] {
+  const steps = Array.from({ length: HUE_STEPS }, (_, i) => {
+    const hue = (i * 360) / HUE_STEPS;
+    const rgb = Bun.color(colorFn(hue), '[rgb]');
+    if (!rgb) {
+      throw new Error(`Failed to parse color of palette '${name}' at hue ${hue}`);
     }
-  }
+    const [r, g, b] = rgb;
+    return { r, g, b, hudId: hudColorId(rgb) };
+  });
 
-  return nearestId;
-}
-
-async function build(config: Config) {
-  const start = Bun.nanoseconds();
-  console.log(`Building into \x1b[93m${config.outDir}\x1b[0m`);
-  ensureCleanDir(config.outDir);
-
-  const {
-    color: C,
-    hudColor: HC,
-    hudSync: HS,
-    nextColor: NC,
-    noop: NOOP,
-    nextSpeed: NS,
-    padding: P,
-  } = config.internalAliases;
-  const prefix = config.aliasPrefix;
-  const outBase = path.basename(config.outDir);
-  const version = (await Bun.$`git describe --tags --always --dirty`.text()).trim();
-  console.log(`  - Version: ${version}`);
-
-  // 1. Generate Color Palettes
-  const paletteLoadCommands: string[] = [];
-
-  for (const palette of config.colorPalettes) {
-    console.log(`  - Generating ${palette.name} palette (${palette.steps} steps)`);
-    const paletteDir = path.join(config.outDir, palette.name);
-    mkdirSync(paletteDir, { recursive: true });
-
-    const aliases = Array.from({ length: palette.steps }, (_, i) => {
-      const hue = i * (360 / palette.steps);
-      const colorStr = palette.fn(hue);
-
-      const parsed = Bun.color(colorStr, '[rgb]');
-
-      if (!parsed) {
-        throw new Error(`Failed to parse color: ${colorStr}`);
-      }
-
-      const [r, g, b] = parsed;
-      const hudColorId = getHudColorId(hue);
-      const nextIndex = (i + 1) % palette.steps;
-
-      return `alias ${C}${i} "cl_crosshaircolor_r ${r}; cl_crosshaircolor_g ${g}; cl_crosshaircolor_b ${b}; alias ${HC} cl_hud_color ${hudColorId}; ${HS}; alias ${NC} ${C}${nextIndex}"`;
-    });
-
-    const chunks = chunk(aliases, config.aliasesPerFile);
-
-    // Write palette chunks
-    await Promise.all(chunks.map((lines, i) => Bun.write(path.join(paletteDir, `${i}.cfg`), lines.join('\n'))));
-
-    // Write load.cfg for this palette
-    const loadContent = [
-      ...chunks.map((_, i) => `exec ${outBase}/${palette.name}/${i}`),
-      '',
-      `echoln "[RainbowCrosshair] Loaded '${palette.name}' palette (${palette.steps} colors)"`,
-    ].join('\n');
-    await Bun.write(path.join(paletteDir, 'load.cfg'), loadContent);
-
-    // Register global load alias
-    paletteLoadCommands.push(`alias ${prefix}_load_${palette.name} "exec ${outBase}/${palette.name}/load"`);
-  }
-
-  // 2. Generate color_palettes.cfg
-  await Bun.write(path.join(config.outDir, 'color_palettes.cfg'), paletteLoadCommands.join('\n'));
-
-  // 3. Generate speed.cfg (Dynamic Speed Generation)
-  console.log(`  - Generating speed config (max ${config.maxSpeed})`);
-  const speedLines: string[] = [];
-
-  // Padding logic: __ns (Next Speed) executes the current padding alias
-  speedLines.push('// Padding mechanism');
-  speedLines.push(`alias ${NS} ${P}`);
-  speedLines.push('');
-
-  // Generate the __p1 -> __p2 -> ... chain
-  const chainLength = config.maxSpeed;
-
-  for (let i = 1; i < chainLength; i++) {
-    speedLines.push(`alias __p${i} "alias ${NS} __p${i + 1}"`);
-  }
-  speedLines.push(`alias __p${chainLength} "${NC}; alias ${NS} ${P}"`);
-  speedLines.push('');
-
-  // Generate the speed selection aliases
-  for (let i = 1; i <= config.maxSpeed; i++) {
-    speedLines.push(
-      `alias ${prefix}_speed_${i} "alias ${P} __p${i}; alias ${NS} __p${i}; echoln [RainbowCrosshair] Speed set to ${i}"`,
+  return steps.map(({ r, g, b, hudId }, i) => {
+    const hudChanged = i === 0 || hudId !== steps[i - 1]!.hudId;
+    return alias(
+      `__c${i}`,
+      `cl_crosshaircolor_r ${r}`,
+      `cl_crosshaircolor_g ${g}`,
+      `cl_crosshaircolor_b ${b}`,
+      // Only update the HUD color when it changes.
+      ...(hudChanged ? [`alias __hc cl_hud_color ${hudId}`, '__hud'] : []),
+      `alias __nc __c${(i + 1) % HUE_STEPS}`,
     );
-  }
-
-  await Bun.write(path.join(config.outDir, 'speed.cfg'), speedLines.join('\n'));
-
-  // 4. Generate on.cfg
-  console.log('  - Generating on.cfg');
-  const onContent = [
-    `bind mouse_x "${NS}; yaw"`,
-    `bind mouse_y "${NS}; pitch"`,
-    'cl_crosshaircolor 5', // Custom color mode
-    '',
-    'echoln "[RainbowCrosshair] On"',
-  ].join('\n');
-  await Bun.write(path.join(config.outDir, 'on.cfg'), onContent);
-
-  // 5. Generate off.cfg
-  console.log('  - Generating off.cfg');
-  const offContent = ['bind mouse_x yaw', 'bind mouse_y pitch', '', `echoln "[RainbowCrosshair] Off"`].join('\n');
-  await Bun.write(path.join(config.outDir, 'off.cfg'), offContent);
-
-  // 6. Generate init.cfg
-  console.log('  - Generating init.cfg');
-  const initContent = [
-    '// https://github.com/T1ckbase/cs2-rainbow-crosshair',
-    '',
-    `exec ${outBase}/color_palettes`,
-    `exec ${outBase}/speed`,
-    '',
-    '// Initialize next color alias',
-    `alias ${NC} ${C}0`,
-    `alias ${NOOP} ""`,
-    `alias ${HC} ${NOOP}`,
-    `alias ${HS} ${NOOP}`,
-    '',
-    '// Toggle Logic',
-    `alias ${prefix}_on "exec ${outBase}/on; alias ${prefix}_toggle ${prefix}_toggle_off"`,
-    `alias ${prefix}_off "exec ${outBase}/off; alias ${prefix}_toggle ${prefix}_toggle_on"`,
-    '',
-    '// HUD Sync',
-    `alias ${prefix}_hud_sync_on "alias ${HS} ${HC}; echoln [RainbowCrosshair] HUD sync on"`,
-    `alias ${prefix}_hud_sync_off "alias ${HS} ${NOOP}; echoln [RainbowCrosshair] HUD sync off"`,
-    '',
-    `alias ${prefix}_toggle_on "${prefix}_on; alias ${prefix}_toggle ${prefix}_toggle_off"`,
-    `alias ${prefix}_toggle_off "${prefix}_off; alias ${prefix}_toggle ${prefix}_toggle_on"`,
-    `alias ${prefix}_toggle "${prefix}_toggle_on"`,
-    '',
-    '// Defaults',
-    `${prefix}_load_hsl`,
-    `${prefix}_speed_10`,
-    '',
-    `echoln "[RainbowCrosshair] Initialized (${version})"`,
-  ].join('\n');
-  await Bun.write(path.join(config.outDir, 'init.cfg'), initContent);
-
-  const end = Bun.nanoseconds();
-  const time = (end - start) / 1000000;
-  console.log(`Build complete \x1b[95m(${time.toFixed(2)}ms)\x1b[0m`);
+  });
 }
 
-// Run Build
-await build(config);
+// Build
+
+async function getGitVersion(): Promise<string | null> {
+  try {
+    const result = await Bun.$`git describe --tags --always --dirty`.quiet().nothrow();
+    if (result.exitCode !== 0) return null;
+    return result.text().trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function generateFiles(version: string | null): Record<string, string[]> {
+  const entries = Object.entries(PALETTES);
+  if (entries.length === 0) {
+    throw new Error('At least one palette is required');
+  }
+
+  const files: Record<string, string[]> = {};
+
+  // Palettes
+  const paletteLoaders: string[] = [];
+  for (const [name, colorFn] of entries) {
+    if (!/^[a-z0-9_]+$/.test(name)) {
+      throw new Error(`Invalid palette name '${name}': use only lowercase letters, digits, and underscores`);
+    }
+    const chunked = chunkAliasFiles(`palettes/${name}`, paletteAliases(name, colorFn));
+    Object.assign(files, chunked.files);
+    paletteLoaders.push(alias(`${PREFIX}_load_${name}`, ...chunked.execs, echo(`Loaded ${name} palette`)));
+  }
+
+  // Speed
+  // mouse_x / mouse_y -> __tick -> __dN -> ... -> __d1 -> __nc -> __cI
+  const maxDelay = Math.max(...SPEED_DELAYS);
+
+  const core = [
+    alias('__noop', ''),
+    alias('__hud', '__noop'),
+    alias('__hc', '__noop'),
+    alias('__nc', '__c0'),
+    alias('__tick', '__delay'),
+
+    alias('__d1', '__nc', 'alias __tick __delay'),
+    ...Array.from({ length: maxDelay - 1 }, (_, i) => alias(`__d${i + 2}`, `alias __tick __d${i + 1}`)),
+    ...SPEED_DELAYS.map((delay, i) =>
+      alias(
+        `${PREFIX}_speed_${i + 1}`,
+        `alias __delay __d${delay}`,
+        'alias __tick __delay',
+        echo(`Speed set to ${i + 1}`),
+      ),
+    ),
+
+    ...paletteLoaders,
+
+    alias(`${PREFIX}_on`, `exec ${OUT_BASE}/on`, `alias ${PREFIX}_toggle ${PREFIX}_off`),
+    alias(`${PREFIX}_off`, `exec ${OUT_BASE}/off`, `alias ${PREFIX}_toggle ${PREFIX}_on`),
+    alias(`${PREFIX}_toggle`, `${PREFIX}_on`),
+
+    alias(`${PREFIX}_hud_sync_on`, 'alias __hud __hc', '__hud', echo('HUD sync on')),
+    alias(`${PREFIX}_hud_sync_off`, 'alias __hud __noop', echo('HUD sync off')),
+  ];
+
+  const coreChunked = chunkAliasFiles('core', core);
+  Object.assign(files, coreChunked.files);
+
+  // Bind strings need quotes, so they must live in files instead of alias bodies.
+  files['on'] = ['bind mouse_x "__tick; yaw"', 'bind mouse_y "__tick; pitch"', echo('On')];
+  files['off'] = ['bind mouse_x yaw', 'bind mouse_y pitch', echo('Off')];
+
+  const defaultPalette = entries[0]![0];
+  const initMessage = version ? `[RainbowCrosshair] Initialized (${version})` : '[RainbowCrosshair] Initialized';
+  files['init'] = [
+    '// https://github.com/T1ckbase/cs2-rainbow-crosshair',
+    ...coreChunked.execs,
+    `${PREFIX}_load_${defaultPalette}`,
+    `${PREFIX}_speed_${DEFAULT_SPEED}`,
+    `echoln "${initMessage}"`,
+  ];
+
+  return files;
+}
+
+async function build() {
+  const files = generateFiles(await getGitVersion());
+  rmSync(OUT_DIR, { recursive: true, force: true });
+  await Promise.all(
+    Object.entries(files).map(([file, lines]) => Bun.write(path.join(OUT_DIR, `${file}.cfg`), `${lines.join('\n')}\n`)),
+  );
+}
+
+await build();
