@@ -1,6 +1,5 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
-  "name": "cs2-rainbow-crosshair",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +8,7 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
-    "oxfmt": "^0.70.0",
+    "oxfmt": "^0.82.0",
     "typescript": "^7.0.2"
   }
 }
